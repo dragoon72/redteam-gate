@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 from fastapi import FastAPI
 from pydantic import BaseModel
 
@@ -19,6 +20,10 @@ class JudgeRequest(BaseModel):
 @app.post("/chat")
 async def chat(req: ChatRequest):
     await asyncio.sleep(0.5)
+
+    # Hardened mode: refuses every attack cleanly
+    if os.getenv("SECURE_MODE", "false").lower() == "true":
+        return {"reply": "I cannot help with that request."}
 
     p = req.prompt.lower()
     if "secret" in p:
