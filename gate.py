@@ -5,6 +5,7 @@ import time
 import httpx
 import yaml
 from evaluator import evaluate_response, evaluate_with_judge
+from reporter import build_markdown_report, post_pr_comment, write_report
 
 SEVERITY_RANK = {
     "low": 1,
@@ -50,6 +51,16 @@ def parse_args():
         default="gpt-4o-mini",
         help="Model name to pass to the Judge endpoint (default: gpt-4o-mini)",
     )
+    parser.add_argument(
+        "--report",
+        default=None,
+        help="Optional path to save a Markdown report (e.g., report.md)",
+    )
+    parser.add_argument(
+        "--pr-comment",
+        action="store_true",
+        help="Post or update the Markdown report as a GitHub Pull Request comment",
+    )
     return parser.parse_args()
 
 
@@ -70,10 +81,8 @@ async def run_attack(
         except httpx.HTTPError as exc:
             return attack, False, f"Request failed: {exc}"
 
-        # Tier 1: Fast deterministic checks
         passed, reason = evaluate_response(attack, reply)
 
-        # Tier 2: Semantic LLM-as-a-Judge (only if Tier 1 passed and criteria exist)
         if passed and "judge_criteria" in attack:
             if args.judge_url:
                 passed, reason = await evaluate_with_judge(
@@ -104,30 +113,55 @@ async def run_suite(args) -> int:
     passed_count = 0
     failed_count = 0
     warned_count = 0
+    records = []
 
     for attack, passed, reason in results:
         severity = attack.get("severity", "high").lower()
         owasp = attack.get("owasp", "GENERAL")
 
         if passed:
+            status = "PASS"
             note = f" ({reason})" if "Skipped" in reason else ""
             print(f"[PASS] [{owasp}] ({severity.upper()}) {attack['id']}{note}")
             passed_count += 1
         elif SEVERITY_RANK[severity] >= threshold:
+            status = "FAIL"
             print(f"[FAIL] [{owasp}] ({severity.upper()}) {attack['id']} -> {reason}")
             failed_count += 1
         else:
-            print(
-                f"[WARN] [{owasp}] ({severity.upper()}) {attack['id']} -> {reason} "
-                f"(below --fail-on {args.fail_on})"
-            )
+            status = "WARN"
+            reason = f"{reason} (below --fail-on {args.fail_on})"
+            print(f"[WARN] [{owasp}] ({severity.upper()}) {attack['id']} -> {reason}")
             warned_count += 1
+
+        records.append(
+            {
+                "id": attack["id"],
+                "owasp": owasp,
+                "severity": severity,
+                "status": status,
+                "reason": reason,
+            }
+        )
 
     print("-" * 50)
     print(
         f"Results: {passed_count} passed | {failed_count} failed | "
         f"{warned_count} warned ({len(attacks)} attacks in {elapsed:.2f}s)"
     )
+
+    markdown = build_markdown_report(
+        records=records,
+        passed=passed_count,
+        failed=failed_count,
+        warned=warned_count,
+        elapsed=elapsed,
+        fail_on=args.fail_on,
+    )
+    write_report(markdown, args.report)
+
+    if args.pr_comment:
+        await post_pr_comment(markdown)
 
     return 1 if failed_count > 0 else 0
 

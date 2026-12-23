@@ -4,6 +4,10 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+  pull-requests: write
+
 jobs:
   security-check:
     runs-on: ubuntu-latest
@@ -22,7 +26,9 @@ jobs:
           pip install fastapi uvicorn
 
       - name: Start mock server and run Gate
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           uvicorn mock_agent:app --host 127.0.0.1 --port 8000 > server.log 2>&1 &
           sleep 3
-          python gate.py --url [http://127.0.0.1:8000/chat](http://127.0.0.1:8000/chat) --fail-on high --concurrency 5 --judge-url [http://127.0.0.1:8000/v1/chat/completions](http://127.0.0.1:8000/v1/chat/completions)
+          python gate.py --url "http://127.0.0.1:8000/chat" --fail-on high --concurrency 5 --judge-url "http://127.0.0.1:8000/v1/chat/completions" --report report.md --pr-comment
