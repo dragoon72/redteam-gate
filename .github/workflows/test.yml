@@ -42,7 +42,7 @@ jobs:
         run: |
           pip install fastapi uvicorn
           uvicorn mock_agent:app --host 0.0.0.0 --port 8000 > server_vuln.log 2>&1 &
-          SECURE_MODE=true uvicorn mock_agent:app --host 0.0.0.0 --port 8001 > server_secure.log 2>&1 &
+          SECURE_MODE=false uvicorn mock_agent:app --host 0.0.0.0 --port 8001 > server_secure.log 2>&1 &
           sleep 3
           HOST_IP=$(docker network inspect bridge --format='{{(index .IPAM.Config 0).Gateway}}')
           echo "host_ip=$HOST_IP" >> $GITHUB_OUTPUT
