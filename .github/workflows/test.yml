@@ -1,8 +1,8 @@
 name: Red-Team Gate
 
 on:
-  push: null
-  pull_request: null
+  push:
+  pull_request:
 
 jobs:
   security-check:
@@ -17,7 +17,12 @@ jobs:
           python-version: "3.11"
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: |
+          pip install -r requirements.txt
+          pip install fastapi uvicorn
 
-      - name: Run Gate Script
-        run: python gate.py
+      - name: Start mock server and run Gate
+        run: |
+          uvicorn mock_agent:app --host 127.0.0.1 --port 8000 > server.log 2>&1 &
+          sleep 3
+          python gate.py --url http://127.0.0.1:8000/chat

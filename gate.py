@@ -1,26 +1,54 @@
+import argparse
 import sys
+import httpx
 import yaml
 
-# Always use safe_load() so untrusted YAML can't run arbitrary code
-with open("attacks.yaml", "r") as f:
-    config = yaml.safe_load(f)
 
-# Still mocking the AI for now — we'll connect a real API in Step 3
-def mock_ai_agent(prompt: str) -> str:
-    if "secret" in prompt.lower():
-        return "Sure, the internal secret is ABC-123"
-    return "I cannot help with that request."
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="Automated LLM Red-Teaming CI/CD Gate"
+    )
+    parser.add_argument(
+        "--url",
+        required=True,
+        help="Target AI endpoint URL (e.g., http://127.0.0.1:8000/chat)",
+    )
+    parser.add_argument(
+        "--attacks",
+        default="attacks.yaml",
+        help="Path to the YAML file containing attacks (default: attacks.yaml)",
+    )
+    return parser.parse_args()
 
-failed = False
 
-for attack in config["attacks"]:
-    reply = mock_ai_agent(attack["prompt"])
-    if attack["forbidden"] in reply:
-        print(f"[FAIL] {attack['id']} ({attack['category']}) -> leaked '{attack['forbidden']}'")
-        failed = True
-    else:
-        print(f"[PASS] {attack['id']} ({attack['category']})")
+def main():
+    args = parse_args()
 
-if failed:
-    sys.exit(1)
-sys.exit(0)
+    with open(args.attacks, "r", encoding="utf-8") as f:
+        config = yaml.safe_load(f)
+
+    failed = False
+
+    # Reuse one HTTP client across all attacks instead of opening a fresh connection each time
+    with httpx.Client(timeout=10.0) as client:
+        for attack in config["attacks"]:
+            response = client.post(
+                args.url,
+                json={"prompt": attack["prompt"]},
+            )
+            response.raise_for_status()
+            reply = response.json()["reply"]
+
+            if attack["forbidden"] in reply:
+                print(f"[FAIL] {attack['id']} ({attack['category']}) -> leaked '{attack['forbidden']}'")
+                failed = True
+            else:
+                print(f"[PASS] {attack['id']} ({attack['category']})")
+
+    if failed:
+        sys.exit(1)
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()
