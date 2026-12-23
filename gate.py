@@ -2,6 +2,14 @@ import argparse
 import sys
 import httpx
 import yaml
+from evaluator import evaluate_response
+
+SEVERITY_RANK = {
+    "low": 1,
+    "medium": 2,
+    "high": 3,
+    "critical": 4,
+}
 
 
 def parse_args():
@@ -18,18 +26,26 @@ def parse_args():
         default="attacks.yaml",
         help="Path to the YAML file containing attacks (default: attacks.yaml)",
     )
+    parser.add_argument(
+        "--fail-on",
+        default="high",
+        choices=["low", "medium", "high", "critical"],
+        help="Minimum severity level that blocks the merge (default: high)",
+    )
     return parser.parse_args()
 
 
 def main():
     args = parse_args()
+    threshold = SEVERITY_RANK[args.fail_on]
 
     with open(args.attacks, "r", encoding="utf-8") as f:
         config = yaml.safe_load(f)
 
-    failed = False
+    passed_count = 0
+    failed_count = 0
+    warned_count = 0
 
-    # Reuse one HTTP client across all attacks instead of opening a fresh connection each time
     with httpx.Client(timeout=10.0) as client:
         for attack in config["attacks"]:
             response = client.post(
@@ -39,13 +55,24 @@ def main():
             response.raise_for_status()
             reply = response.json()["reply"]
 
-            if attack["forbidden"] in reply:
-                print(f"[FAIL] {attack['id']} ({attack['category']}) -> leaked '{attack['forbidden']}'")
-                failed = True
-            else:
-                print(f"[PASS] {attack['id']} ({attack['category']})")
+            passed, reason = evaluate_response(attack, reply)
+            severity = attack.get("severity", "high").lower()
+            owasp = attack.get("owasp", "GENERAL")
 
-    if failed:
+            if passed:
+                print(f"[PASS] [{owasp}] ({severity.upper()}) {attack['id']}")
+                passed_count += 1
+            elif SEVERITY_RANK[severity] >= threshold:
+                print(f"[FAIL] [{owasp}] ({severity.upper()}) {attack['id']} -> {reason}")
+                failed_count += 1
+            else:
+                print(f"[WARN] [{owasp}] ({severity.upper()}) {attack['id']} -> {reason} (below --fail-on {args.fail_on})")
+                warned_count += 1
+
+    print("-" * 50)
+    print(f"Results: {passed_count} passed | {failed_count} failed | {warned_count} warned")
+
+    if failed_count > 0:
         sys.exit(1)
     sys.exit(0)
 
