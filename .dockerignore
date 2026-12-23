@@ -1,0 +1,6 @@
+.venv/
+.git/
+__pycache__/
+report.md
+mock_agent.py
+server.log

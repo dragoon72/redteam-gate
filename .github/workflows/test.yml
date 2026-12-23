@@ -15,20 +15,26 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
 
-      - name: Set up Python
+      - name: Set up Python (for mock test server)
         uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
-      - name: Install dependencies
+      - name: Start mock AI server
         run: |
-          pip install -r requirements.txt
           pip install fastapi uvicorn
+          uvicorn mock_agent:app --host 0.0.0.0 --port 8000 > server.log 2>&1 &
+          sleep 3
+          HOST_IP=$(docker network inspect bridge --format='{{(index .IPAM.Config 0).Gateway}}')
+          echo "HOST_IP=$HOST_IP" >> $GITHUB_ENV
 
-      - name: Start mock server and run Gate
+      - name: Run Red-Team Gate (Packaged Docker Action)
+        uses: ./
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          uvicorn mock_agent:app --host 127.0.0.1 --port 8000 > server.log 2>&1 &
-          sleep 3
-          python gate.py --url "http://127.0.0.1:8000/chat" --fail-on high --concurrency 5 --judge-url "http://127.0.0.1:8000/v1/chat/completions" --report report.md --pr-comment
+        with:
+          url: http://${{ env.HOST_IP }}:8000/chat
+          fail-on: high
+          concurrency: 5
+          judge-url: http://${{ env.HOST_IP }}:8000/v1/chat/completions
+          pr-comment: true

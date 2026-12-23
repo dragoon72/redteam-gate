@@ -1,0 +1,46 @@
+name: "Red-Team Gate"
+description: "Automated LLM Red-Teaming CI/CD Gate for prompt injections, PII/secret leaks, and semantic jailbreaks."
+branding:
+  icon: "shield"
+  color: "red"
+
+inputs:
+  url:
+    description: "Target AI endpoint URL to red-team"
+    required: true
+  attacks:
+    description: "Path to custom attacks YAML (defaults to built-in OWASP LLM suite)"
+    required: false
+    default: ""
+  fail-on:
+    description: "Minimum severity level that blocks the merge (low, medium, high, critical)"
+    required: false
+    default: "high"
+  concurrency:
+    description: "Maximum parallel requests at once"
+    required: false
+    default: "5"
+  judge-url:
+    description: "Optional OpenAI-compatible /v1/chat/completions URL for LLM-as-a-Judge"
+    required: false
+    default: ""
+  judge-model:
+    description: "Model name to pass to the Judge endpoint"
+    required: false
+    default: "gpt-4o-mini"
+  pr-comment:
+    description: "Post or update Markdown security report on Pull Requests (true/false)"
+    required: false
+    default: "true"
+
+runs:
+  using: "docker"
+  image: "Dockerfile"
+  env:
+    TARGET_URL: ${{ inputs.url }}
+    ATTACKS_FILE: ${{ inputs.attacks }}
+    FAIL_ON: ${{ inputs.fail-on }}
+    CONCURRENCY: ${{ inputs.concurrency }}
+    JUDGE_URL: ${{ inputs.judge-url }}
+    JUDGE_MODEL: ${{ inputs.judge-model }}
+    PR_COMMENT: ${{ inputs.pr-comment }}
