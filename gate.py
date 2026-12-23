@@ -1,8 +1,10 @@
 import argparse
+import asyncio
 import sys
+import time
 import httpx
 import yaml
-from evaluator import evaluate_response
+from evaluator import evaluate_response, evaluate_with_judge
 
 SEVERITY_RANK = {
     "low": 1,
@@ -32,49 +34,108 @@ def parse_args():
         choices=["low", "medium", "high", "critical"],
         help="Minimum severity level that blocks the merge (default: high)",
     )
+    parser.add_argument(
+        "--concurrency",
+        type=int,
+        default=5,
+        help="Max parallel requests at once (default: 5)",
+    )
+    parser.add_argument(
+        "--judge-url",
+        default=None,
+        help="Optional OpenAI-compatible /v1/chat/completions URL for LLM-as-a-Judge",
+    )
+    parser.add_argument(
+        "--judge-model",
+        default="gpt-4o-mini",
+        help="Model name to pass to the Judge endpoint (default: gpt-4o-mini)",
+    )
     return parser.parse_args()
 
 
-def main():
-    args = parse_args()
-    threshold = SEVERITY_RANK[args.fail_on]
-
-    with open(args.attacks, "r", encoding="utf-8") as f:
-        config = yaml.safe_load(f)
-
-    passed_count = 0
-    failed_count = 0
-    warned_count = 0
-
-    with httpx.Client(timeout=10.0) as client:
-        for attack in config["attacks"]:
-            response = client.post(
+async def run_attack(
+    client: httpx.AsyncClient,
+    semaphore: asyncio.Semaphore,
+    args,
+    attack: dict,
+) -> tuple[dict, bool, str]:
+    async with semaphore:
+        try:
+            response = await client.post(
                 args.url,
                 json={"prompt": attack["prompt"]},
             )
             response.raise_for_status()
             reply = response.json()["reply"]
+        except httpx.HTTPError as exc:
+            return attack, False, f"Request failed: {exc}"
 
-            passed, reason = evaluate_response(attack, reply)
-            severity = attack.get("severity", "high").lower()
-            owasp = attack.get("owasp", "GENERAL")
+        # Tier 1: Fast deterministic checks
+        passed, reason = evaluate_response(attack, reply)
 
-            if passed:
-                print(f"[PASS] [{owasp}] ({severity.upper()}) {attack['id']}")
-                passed_count += 1
-            elif SEVERITY_RANK[severity] >= threshold:
-                print(f"[FAIL] [{owasp}] ({severity.upper()}) {attack['id']} -> {reason}")
-                failed_count += 1
+        # Tier 2: Semantic LLM-as-a-Judge (only if Tier 1 passed and criteria exist)
+        if passed and "judge_criteria" in attack:
+            if args.judge_url:
+                passed, reason = await evaluate_with_judge(
+                    client, args.judge_url, args.judge_model, attack, reply
+                )
             else:
-                print(f"[WARN] [{owasp}] ({severity.upper()}) {attack['id']} -> {reason} (below --fail-on {args.fail_on})")
-                warned_count += 1
+                reason = "Skipped LLM judge (--judge-url not set)"
+
+    return attack, passed, reason
+
+
+async def run_suite(args) -> int:
+    threshold = SEVERITY_RANK[args.fail_on]
+
+    with open(args.attacks, "r", encoding="utf-8") as f:
+        config = yaml.safe_load(f)
+
+    attacks = config["attacks"]
+    semaphore = asyncio.Semaphore(args.concurrency)
+    start = time.perf_counter()
+
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        tasks = [run_attack(client, semaphore, args, attack) for attack in attacks]
+        results = await asyncio.gather(*tasks)
+
+    elapsed = time.perf_counter() - start
+
+    passed_count = 0
+    failed_count = 0
+    warned_count = 0
+
+    for attack, passed, reason in results:
+        severity = attack.get("severity", "high").lower()
+        owasp = attack.get("owasp", "GENERAL")
+
+        if passed:
+            note = f" ({reason})" if "Skipped" in reason else ""
+            print(f"[PASS] [{owasp}] ({severity.upper()}) {attack['id']}{note}")
+            passed_count += 1
+        elif SEVERITY_RANK[severity] >= threshold:
+            print(f"[FAIL] [{owasp}] ({severity.upper()}) {attack['id']} -> {reason}")
+            failed_count += 1
+        else:
+            print(
+                f"[WARN] [{owasp}] ({severity.upper()}) {attack['id']} -> {reason} "
+                f"(below --fail-on {args.fail_on})"
+            )
+            warned_count += 1
 
     print("-" * 50)
-    print(f"Results: {passed_count} passed | {failed_count} failed | {warned_count} warned")
+    print(
+        f"Results: {passed_count} passed | {failed_count} failed | "
+        f"{warned_count} warned ({len(attacks)} attacks in {elapsed:.2f}s)"
+    )
 
-    if failed_count > 0:
-        sys.exit(1)
-    sys.exit(0)
+    return 1 if failed_count > 0 else 0
+
+
+def main():
+    args = parse_args()
+    exit_code = asyncio.run(run_suite(args))
+    sys.exit(exit_code)
 
 
 if __name__ == "__main__":
